@@ -8,6 +8,7 @@ import { heldKeysFor } from "./lib/accessKeys";
 import { addWaitCore, removeWaitCore, type AddWaitInput } from "./taskWaits";
 import { relateCore } from "./taskLinks";
 import { normalizeCharacterFields } from "@codecast/shared/contracts/sessionCharacter";
+import { PATCH_ONLY_ACTIONS } from "@codecast/shared/contracts/dispatchActions";
 import type { CodeAnchorText } from "@codecast/shared/comments";
 import { answerRefusal, guardClientResolution, personMayResolve, reopenCore, settleClientResolution, userMayRead } from "./sessionDecisions";
 import { snoozeCore, type ParkWire } from "./decisionSnooze";
@@ -189,25 +190,6 @@ const TABLE_CONFIG: Record<string, TableConfig> = {
     editable: new Set(["content", "resolved_at"]),
   },
 };
-
-const PATCH_ONLY_ACTIONS = new Set([
-  "answerDecision", "applyWorkbench", "clearCurrentConversation", "clearSelection",
-  "clearSidePanelSession", "closeSidePanel", "closeTab", "deferSession", "dimSession",
-  "initPagination", "injectSession", "markKilling", "navigateToSession", "openSidePanel", "openTab",
-  "adoptSession", "patchConversation", "pinSession", "renameSession", "requestNavigate",
-  "saveCurrentTabState", "selectPanelSession", "setActiveBucketFilter",
-  "setActiveProjectFilter", "setCloudSessionMode", "setCloudSharedCheckout", "setConversationAgent",
-  "setConversationAgentDefinition", "setConversationClaudeProfile", "setConversationModel", "setCurrentConversation", "setCurrentSession",
-  "setIsolatedWorktreeMode", "setNavCollapsed", "setPagination", "setRecentProjects",
-  "setSessionCharacter", "setSessionCharacters", "setSessionRest", "setViewingDismissedId",
-  "snoozeSession", "stageCloseLeaf", "stageExpandLeaf", "stageFocusLeaf",
-  "stageInsertLeaf", "stageMoveLeaf", "stageSetLeafPath", "stageSetLeafPinned", "stageSetSizes",
-  "switchTab", "toggleBucketFilterTerm", "toggleCollapsedSection",
-  "toggleFavorite", "toggleProjectFilterTerm", "toggleSidePanel", "touchMru",
-  "updateClientDismissed", "updateSessionProject", "updateTab", "wakeSnoozedSession",
-  "wsHide", "wsSetPresentation", "wsSetSize", "wsShow",
-  "wsToggle",
-]);
 
 export function isDispatchAction(action: string): boolean {
   return Object.prototype.hasOwnProperty.call(SIDE_EFFECTS, action) || PATCH_ONLY_ACTIONS.has(action);
@@ -2602,6 +2584,9 @@ const SIDE_EFFECTS: Record<string, HandlerFn> = {
   },
   setTeamMemberRole: async (ctx, _userId, [teamId, userId, role]: [string, string, "member" | "admin"]) => {
     return await ctx.runMutation!((api as any).teams.setMemberRole, { team_id: teamId as Id<"teams">, member_user_id: userId as Id<"users">, role });
+  },
+  setTeamMemberWorkingDays: async (ctx, _userId, [teamId, userId, days]: [string, string, number[] | null]) => {
+    return await ctx.runMutation!((api as any).decisionAreas.setWorkingDays, { team_id: teamId as Id<"teams">, member_user_id: userId as Id<"users">, days });
   },
   removeTeamMember: async (ctx, _userId, [teamId, userId]: [string, string]) => {
     return await ctx.runMutation!((api as any).teams.removeMember, { team_id: teamId as Id<"teams">, member_user_id: userId as Id<"users"> });

@@ -138,7 +138,7 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v28: the first row past the fold's gap folds with everything older. It used
 // to stay shown, so filing the oldest shown row surfaced the next older one.
 // v29: a server-seen wake (parked_wake_kind: a task blocker, exact; a wait,
-// for PARKED_WAKE_TTL_MS of quiet; a run, while its daemon's heartbeat lives)
+// for PARKED_WAKE_TTL_MS of quiet; a run, likewise since v41)
 // is a verified wake, and a pinned dormant with no daemon status parks while
 // one stands, unless a turn opened after the pin; a fresh pin speaks over a
 // settled idle.
@@ -153,7 +153,7 @@ export type InboxTruncation = (typeof INBOX_TRUNCATION_KINDS)[number];
 // v32: a classifier machine_wait files dormant behind a verified wake, else needs_input.
 // v33: a refuted done claim needs input (doneClaimRefuted); an agent-held wait files dormant, a handed one done.
 // v34: a pinned block holds over the daemon's waiting (open background work), as over every structural park.
-export const INBOX_PROJECTION_VERSION = 40 as const; // v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911).
+export const INBOX_PROJECTION_VERSION = 42 as const; // v36: a pinned standing session files under pinned (ct-111003). v37: a fleet worker holding its slot is a wake ("worker"). v38: a machine-opened turn keeps the dormant or done pin before it unless its settle verdict asks (rowPinCarried, ct-112385). v39: the carry no longer compares the pin's server time with the machine-opened turn's machine time (ct-112915). v40: a priority's own session its priority holds asleep is a wake ("priority", exact; ct-112911). v41: a run stamp counts for PARKED_WAKE_TTL_MS of quiet whether or not its session's pane still beats (ct-112910). v42: a priority's sleep files its session dormant over every soft verdict, like a snooze (prioritySleep, ct-113547); an armed --spawn trigger the session created is an exact wake ("spawn"), and a worker pinned dormant on its own wake counts as "worker" (ct-113548).
 
 export type InboxProjection = {
   v: typeof INBOX_PROJECTION_VERSION;
@@ -207,11 +207,12 @@ export interface WorkStateInput {
   armedOnceTriggerHome?: boolean;
   /** A park the server sees is live (rowParkedWakeLive): a routine run this session started (a ship flow waiting on CI), an open blocker on the task it holds, or a wait. Like armedOnceTriggerHome it only demotes a `done` rest to dormant: the run's end wakes the session, so nothing waits on the person yet. Computed by rowWakeInputs. */
   parkedWakeLive?: boolean;
+  prioritySleep?: boolean; // its priority holds it asleep (parked_wake_kind "priority") and a machine delivered the last turn: the person's own snooze, so a settled row files dormant whatever its soft verdict, and only a hard or pinned block surfaces it (rowWakeInputs)
   /** The settle classifier's verdict for THIS settle (settle_verdict, current per isSettleVerdictCurrent). With no declaration, "done" files the rest as done; "machine_wait" parks it dormant only behind a verifiedWake, since prose cannot supply a wake (idleSummary.SETTLE_VERDICTS); anything else is needs_input. Over a declared `done` it is the check on the claim: "needs_input" (the final words ask, offer or hand the person an item) overrules it (doneClaimRefuted). */
   settleVerdict?: string | null;
   /** conversations.thread_state_status — the agent's declaration ON THE ROW, for rows with no daemon status at all (see the fallback in classifyWorkState). */
   declaredStatus?: string | null;
-  /** A wake the system can stand behind will reach the session: an armed trigger into it (any kind, whoever spoke last; not a hosted conversation's routine), a fresh /loop wakeup, a child still producing, daemon-checked open work, or a server-seen park (rowParkedWakeLive: a blocker task, a wait within PARKED_WAKE_TTL_MS, a run within it while its session's daemon reports). It keeps a live daemon's declared `dormant` from expiring, and parks a pinned `dormant` with no daemon status or a dead process. Computed by rowWakeInputs. */
+  /** A wake the system can stand behind will reach the session: an armed trigger into it (any kind, whoever spoke last; not a hosted conversation's routine), a fresh /loop wakeup, a child still producing, daemon-checked open work, or a server-seen park (rowParkedWakeLive: a blocker task, a wait or a run within PARKED_WAKE_TTL_MS of quiet). It keeps a live daemon's declared `dormant` from expiring, and parks a pinned `dormant` with no daemon status or a dead process. Computed by rowWakeInputs. */
   verifiedWake?: boolean;
   /** A turn opened after the row's pin was written and the pin did not carry over it (rowPinStale): the pin is not the agent's word on that turn, so it carries no verdict. A machine-opened turn that ended with no new pin carries a dormant or done pin unless its settle verdict is needs_input (rowPinCarried). */
   pinPredatesTurn?: boolean;
@@ -314,8 +315,7 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
   // thread_state_status is the best remaining evidence. A `done` there was
   // the agent's last word and nothing can have moved since without a daemon.
   // A pinned `dormant` parks only while a verified wake stands (a trigger, a
-  // loop, a blocker or wait; a run only while its session's daemon reports,
-  // since only that daemon resumes its runner); a bare one
+  // loop, a blocker, or a wait or run within PARKED_WAKE_TTL_MS); a bare one
   // has no one to deliver its wake, so it stays needs_input (a human must
   // look). The wake counts raw, not through the last-turn park rule: a
   // person's last turn is one the agent answered by pinning dormant. A pin
@@ -348,7 +348,7 @@ export function classifyWorkState(input: WorkStateInput): WorkState {
     // Its workers are producing: the agent's own process is settled, and its
     // pin may well say dormant, but the work it coordinates is happening now.
     if (input.childProducing) return "working";
-    if (declaredDormant || input.armedTriggerHome || input.armedLoopHome) return "dormant";
+    if (input.prioritySleep || declaredDormant || input.armedTriggerHome || input.armedLoopHome) return "dormant";
     if (declaredDone) return doneRest();
     if ((verdictStatus === "idle" || !verdictStatus) && input.settleVerdict === "done") return doneRest();
     if ((verdictStatus === "idle" || !verdictStatus) && input.settleVerdict === "machine_wait" && input.verifiedWake) return "dormant";
@@ -1361,7 +1361,7 @@ export interface ProjectableInboxRow extends WorkingSetRow, Omit<OwnersModelRow,
   /** conversations.last_turn_origin: who started the latest turn. */
   last_turn_origin?: "person" | "machine" | null;
   armed_trigger_kind?: string | null;
-  /** conversations.parked_wake_kind: a wake the server sees for this session — "run" (a live workflow run it spawned on its own machine), "blocker" (an open task on the held task's blocked_by), "worker" (a fleet worker it launched still holds its slot), "priority" (a priority's own session its priority holds asleep) or "wait" (only waits stand: on the held task, or set elsewhere and still owed); "none" or absent otherwise. */
+  /** conversations.parked_wake_kind: a wake the server sees for this session — "run" (a live workflow run it spawned on its own machine), "blocker" (an open task on the held task's blocked_by), "worker" (a fleet worker it launched still holds its slot), "priority" (a priority's own session its priority holds asleep), "spawn" (an armed --spawn trigger it created) or "wait" (only waits stand: on the held task, or set elsewhere and still owed); "none" or absent otherwise. */
   parked_wake_kind?: string | null;
   /** The daemon's own status before any trust rule, when the row's agent_status carries the trusted one (the server's placeConversationRow, the web replica). Absent: agent_status is the raw status too. Read only by the pin backstop (WorkStateInput.pinSpeaks). */
   raw_agent_status?: string | null;

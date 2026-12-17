@@ -66,6 +66,7 @@ import {
   listOnlineDevices,
   findFlowDevice,
   runsOwnFleet,
+  BLOCKED_FLAG_CLEAR,
 } from "./ccAccountsShared";
 import { runsInParentProcess } from "@codecast/shared/contracts/runsInParent";
 import { awaitsManualTarget, decideSwitchAhead, dropLineHostRefused, holdsManualTarget, hostsLineWork } from "./ccSwitchAhead";
@@ -73,7 +74,7 @@ import { PoolReads, poolUsageOverlay } from "./accountPool";
 import { deliverSessionNotificationToParties } from "./lib/sessionNotify";
 import { canOwnerOrTeamAccess } from "./privacy";
 import { recoveryFleet } from "./lib/hostRecovery";
-import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, fleetModels } from "@codecast/shared/contracts";
+import { withSafetyBlock, describeDecision, peggedWindowLabel, oauthApprovalCode, fleetModels, DAEMON_COMMAND_TTL_MS } from "@codecast/shared/contracts";
 import { spendCapsOf } from "./lib/spendCaps";
 import { runsOnClaudeProfile } from "./sessionLaunch";
 import { hasUndeliveredContinue, insertSwitchCommands } from "./lib/switchCommands";
@@ -149,11 +150,6 @@ async function listBlockedConversations(
   };
 }
 
-// The one patch that takes a conversation out of the blocked set — the
-// permanent "don't restart this" decision, whether the user made it with the
-// dismiss button (acknowledgeBlocked) or by leaving workers out of a revive
-// (dismissSkippedWorkers). Only a NEW banner re-flags a cleared row.
-const BLOCKED_FLAG_CLEAR = { pending_api_error: false, pending_api_error_kind: undefined, pending_api_error_at: undefined, limit_resets: undefined } as const;
 
 // A revive that leaves the workers out dismisses them in the same gesture:
 // the user chose not to continue them, and nothing else ever will, so
@@ -577,6 +573,8 @@ async function stampManualRecovery(
   }
 }
 
+const SWITCH_CONTINUE_POLL_MS = 3_000;
+
 export const enqueueSwitchContinue = internalMutation({
   args: {
     user_id: v.id("users"),
@@ -588,6 +586,16 @@ export const enqueueSwitchContinue = internalMutation({
   handler: async (ctx, args) => {
     const conversationId = args.conversation_ids[args.index];
     if (!conversationId) return;
+    // The daemon kills each session before it continues it. A continue that
+    // lands first goes into the turn the kill interrupts and is lost, and the
+    // daemon's own continue then dedupes against it (jx7e8bb, 2026-12-16), so
+    // the backup waits for the command to run, or to outlive its TTL, after
+    // which no daemon will run it.
+    const command = await ctx.db.get(args.command_id);
+    if (command && !command.executed_at && Date.now() - command.created_at < DAEMON_COMMAND_TTL_MS) {
+      await ctx.scheduler.runAfter(SWITCH_CONTINUE_POLL_MS, internal.accountSwitch.enqueueSwitchContinue, args);
+      return;
+    }
     const conv = await ctx.db.get(conversationId);
     const clientId = args.client_ids?.[conversationId] ?? `acct-switch-${args.command_id}-${conversationId}`;
     // A continue already waiting is the retry. One already delivered under
